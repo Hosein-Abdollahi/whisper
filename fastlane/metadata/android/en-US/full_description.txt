@@ -1,0 +1,12 @@
+Whisper is a gothic music player for the music already on your phone. Its home screen is a church window lit by the real time of day: dust and a passing cloud in the morning, a red glow at sunset, and a single flickering light after midnight.
+
+<b>Features</b>
+<ul>
+<li>Browse songs, albums and artists, with search and sorting</li>
+<li>Playlists with a pinned Liked list; each playlist wears the cover of its newest song</li>
+<li>History: most played of all time, this month and this week, and recently played by day</li>
+<li>Notification and lock-screen player with a heart button</li>
+<li>Two home-screen widgets: a large one with your queue and a small one with controls</li>
+<li>Four gothic wallpapers, or a random one each time you open the app</li>
+<li>No account, no ads, no internet: everything stays on your phone</li>
+</ul>
