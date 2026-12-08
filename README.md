@@ -32,7 +32,7 @@
 - Choose from four gothic wallpapers, or get a random one every time you open the app
 
 ## Download
-**[⬇ Download Whisper.apk](https://github.com/hosein-abdollahi/whisper/releases/latest/download/Whisper.apk)** (latest version)
+**[⬇ Download Whisper 1.0.0](https://github.com/hosein-abdollahi/whisper/releases/latest/download/Whisper-1.0.0.apk)**
 
 All versions are on [GitHub releases](https://github.com/hosein-abdollahi/whisper/releases/latest)
 
