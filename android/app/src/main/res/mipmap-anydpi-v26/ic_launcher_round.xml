@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain cassette with no background. This is deliberately NOT an adaptive icon:
+     an adaptive icon makes the launcher put the cassette inside its own coloured shape. -->
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@drawable/whisper_icon"
+    android:filter="true"
+    android:gravity="center" />

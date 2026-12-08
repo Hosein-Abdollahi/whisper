@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The release build deletes pictures it thinks are unused. These are only named from the
+     Dart code (notification icon and heart buttons), so the build can't see them: keep them. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_vespers,@drawable/ic_heart,@drawable/ic_heart_filled,@drawable/whisper_icon,@drawable/wg_*" />

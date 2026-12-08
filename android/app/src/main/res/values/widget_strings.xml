@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description">What\'s playing, with the current queue</string>
+    <string name="widget_small_description">What\'s playing, with controls</string>
+    <string name="playback_channel">Playback</string>
+</resources>
