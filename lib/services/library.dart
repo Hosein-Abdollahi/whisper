@@ -115,11 +115,17 @@ class Library extends ChangeNotifier {
     return null;
   }
 
-  /// Newest songs first.
+  /// Newest songs first (sorted once, then reused until the library reloads).
+  List<Song>? _newest;
+  List<Song>? _newestOf;
   List<Song> get newest {
-    final list = List.of(songs);
-    list.sort((a, b) => b.dateAdded.compareTo(a.dateAdded));
-    return list;
+    if (_newest == null || !identical(_newestOf, songs)) {
+      final list = List.of(songs);
+      list.sort((a, b) => b.dateAdded.compareTo(a.dateAdded));
+      _newest = list;
+      _newestOf = songs;
+    }
+    return _newest!;
   }
 
   Map<int, Song> _byId = {};

@@ -34,15 +34,21 @@ class _ShellState extends State<Shell> {
 
   @override
   Widget build(BuildContext context) {
+    final visible = ModalRoute.of(context)?.isCurrent ?? true;
     return Scaffold(
       backgroundColor: V.black,
       body: IndexedStack(
         index: _tab,
         children: [
-          HomeScreen(onOpenLibrary: () => setState(() => _tab = 1)),
-          const Wallpaper(child: LibraryScreen()),
-          const Wallpaper(child: PlaylistsScreen()),
-          const Wallpaper(child: HistoryScreen()),
+          // Hidden tabs (and everything under Now Playing) stop animating, so the home
+          // screen's light and dust only run while you can see them.
+          for (final (i, tab) in [
+            HomeScreen(onOpenLibrary: () => setState(() => _tab = 1)),
+            const Wallpaper(child: LibraryScreen()),
+            const Wallpaper(child: PlaylistsScreen()),
+            const Wallpaper(child: HistoryScreen()),
+          ].indexed)
+            TickerMode(enabled: i == _tab && visible, child: tab),
         ],
       ),
       bottomNavigationBar: Column(

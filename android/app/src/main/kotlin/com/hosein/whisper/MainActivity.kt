@@ -173,6 +173,7 @@ class MainActivity : FlutterActivity() {
         if (bitmap == null) return null
         val stream = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream)
+        bitmap.recycle() // free the decoded picture now; only the small JPEG is kept
         return stream.toByteArray()
     }
 }

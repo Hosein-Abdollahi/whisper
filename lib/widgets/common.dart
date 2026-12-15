@@ -21,7 +21,21 @@ class ArtImage extends StatelessWidget {
     final lib = Library.instance;
     Widget fromBytes(Uint8List? b) {
       if (b == null) return _fallback();
-      return Image.memory(b, fit: BoxFit.cover, gaplessPlayback: true, width: size, height: size);
+      // Decode the picture at the size it is drawn, not at full size: a 48 px row
+      // no longer holds a 512 px picture in memory.
+      return LayoutBuilder(builder: (context, box) {
+        final shown = size ?? (box.hasBoundedWidth ? box.maxWidth : 512.0);
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        // Round up to a step of 64 px so nearby sizes share one decoded copy.
+        final px = (((shown * dpr) / 64).ceil() * 64).clamp(64, 1024);
+        return Image(
+          image: ResizeImage(MemoryImage(b), width: px),
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          width: size,
+          height: size,
+        );
+      });
     }
 
     if (lib.hasArt(albumId)) return fromBytes(lib.cachedArt(albumId));
@@ -213,28 +227,47 @@ class CrossDivider extends StatelessWidget {
   }
 }
 
-/// A light that mostly holds steady, then stutters and nearly dies, like a failing lamp.
-/// Wraps [child] and changes its opacity.
-class FlickerLight extends StatefulWidget {
-  final Widget child;
+/// A photo of a light that mostly holds steady, then stutters and nearly dies, like a
+/// failing lamp. Drawn straight with a changing opacity (no extra layer every frame).
+class FlickerImage extends StatefulWidget {
+  final String asset;
   final double strength;
-  const FlickerLight({super.key, required this.child, this.strength = 1});
+  const FlickerImage({super.key, required this.asset, this.strength = 1});
 
   @override
-  State<FlickerLight> createState() => _FlickerLightState();
+  State<FlickerImage> createState() => _FlickerImageState();
 }
 
-class _FlickerLightState extends State<FlickerLight> with SingleTickerProviderStateMixin {
+class _FlickerImageState extends State<FlickerImage> with SingleTickerProviderStateMixin {
   late final AnimationController _c =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 6700))..repeat();
+  late _FlickerOpacity _opacity = _FlickerOpacity(_c, widget.strength);
 
+  @override
+  void didUpdateWidget(FlickerImage old) {
+    super.didUpdateWidget(old);
+    if (old.strength != widget.strength) _opacity = _FlickerOpacity(_c, widget.strength);
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Image.asset(widget.asset, fit: BoxFit.cover, opacity: _opacity, gaplessPlayback: true);
+}
+
+class _FlickerOpacity extends Animation<double> with AnimationWithParentMixin<double> {
   static const _keys = <List<double>>[
     [0, .8], [.03, .3], [.05, .85], [.08, .2], [.10, .78], [.31, .7], [.34, .82], [.50, .66],
     [.52, .05], [.55, .6], [.56, .1], [.59, .75], [.78, .62], [.81, .8], [.93, .72], [.95, .25],
     [.97, .8], [1, .8],
   ];
 
-  double _value(double t) {
+  static double flicker(double t) {
     for (var i = 0; i < _keys.length - 1; i++) {
       final a = _keys[i], b = _keys[i + 1];
       if (t >= a[0] && t <= b[0]) {
@@ -245,21 +278,14 @@ class _FlickerLightState extends State<FlickerLight> with SingleTickerProviderSt
     return .8;
   }
 
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
 
   @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (context, child) =>
-          Opacity(opacity: (_value(_c.value) * widget.strength).clamp(0.0, 1.0), child: child),
-      child: widget.child,
-    );
-  }
+  final Animation<double> parent;
+  final double strength;
+  _FlickerOpacity(this.parent, this.strength);
+
+  @override
+  double get value => (flicker(parent.value) * strength).clamp(0.0, 1.0);
 }
 
 /// The chosen wallpaper behind a screen, darkened by the Darkness setting.

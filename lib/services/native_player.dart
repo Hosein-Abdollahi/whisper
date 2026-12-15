@@ -39,6 +39,12 @@ class NativePlayer {
   int _count = 0;
   List<int>? _order;
 
+  // After a seek, Android can briefly report the old position before it has jumped.
+  // Until it reports the new one (or ~1.5 s pass), the seek target wins.
+  Duration? _seekTarget;
+  DateTime _seekAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int? _seekIndex;
+
   final _indexCtl = StreamController<int?>.broadcast();
   final _stateCtl = StreamController<PlayerState>.broadcast();
   final _playingCtl = StreamController<bool>.broadcast();
@@ -68,8 +74,28 @@ class NativePlayer {
   Stream<bool> get playingStream => _playingCtl.stream;
   Stream<bool> get shuffleModeEnabledStream => _shuffleCtl.stream;
   Stream<LoopMode> get loopModeStream => _loopCtl.stream;
-  Stream<Duration> get positionStream =>
-      Stream<Duration>.periodic(const Duration(milliseconds: 250), (_) => position);
+  /// One shared ticker for every listener, running only while music plays and someone listens.
+  late final StreamController<Duration> _positionCtl = StreamController<Duration>.broadcast(
+    onListen: _syncTicker,
+    onCancel: _syncTicker,
+  );
+  Timer? _ticker;
+
+  void _syncTicker() {
+    final want = _playing && !_ended && _positionCtl.hasListener;
+    if (want && _ticker == null) {
+      _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) => _positionCtl.add(position));
+    } else if (!want && _ticker != null) {
+      _ticker!.cancel();
+      _ticker = null;
+    }
+  }
+
+  /// The position now and then every 250 ms while playing (once on pause, seek or song change).
+  Stream<Duration> get positionStream async* {
+    yield position;
+    yield* _positionCtl.stream;
+  }
 
   Future<dynamic> _onCall(MethodCall call) async {
     switch (call.method) {
@@ -103,8 +129,18 @@ class NativePlayer {
     _hasPrevious = m['hasPrevious'] == true;
     final d = (m['durationMs'] as num?)?.toInt();
     _duration = d == null ? null : Duration(milliseconds: d);
-    _position = Duration(milliseconds: (m['positionMs'] as num?)?.toInt() ?? 0);
-    _positionAt = DateTime.now();
+    final reported = Duration(milliseconds: (m['positionMs'] as num?)?.toInt() ?? 0);
+    final target = _seekTarget;
+    if (target != null) {
+      final sameSong = _seekIndex == null || _seekIndex == index;
+      final settled = (reported - target).abs() < const Duration(milliseconds: 1200);
+      final expired = DateTime.now().difference(_seekAt) > const Duration(milliseconds: 1500);
+      if (!sameSong || settled || expired) _seekTarget = null;
+    }
+    if (_seekTarget == null) {
+      _position = reported;
+      _positionAt = DateTime.now();
+    }
     _speed = (m['speed'] as num?)?.toDouble() ?? 1;
     _ended = m['ended'] == true;
     _count = (m['count'] as num?)?.toInt() ?? 0;
@@ -117,7 +153,10 @@ class NativePlayer {
     if (playingChanged) _playingCtl.add(_playing);
     if (shuffleChanged) _shuffleCtl.add(_shuffle);
     if (loopChanged) _loopCtl.add(_loop);
-    _stateCtl.add(PlayerState(_playing));
+    // Only real changes: every listener (and every screen behind it) rebuilds on these.
+    if (playingChanged) _stateCtl.add(PlayerState(_playing));
+    _syncTicker();
+    if (indexChanged || playingChanged) _positionCtl.add(position);
   }
 
   Future<void> _call(String method, [Map<String, Object?>? args]) async {
@@ -146,9 +185,13 @@ class NativePlayer {
   Future<void> pause() => _call('pause');
 
   Future<void> seek(Duration position, {int? index}) {
-    // Show the new position right away instead of waiting for Android.
+    // Show the new position right away and hold it until Android has caught up.
     _position = position;
     _positionAt = DateTime.now();
+    _seekTarget = position;
+    _seekAt = _positionAt;
+    _seekIndex = index;
+    if (_positionCtl.hasListener) _positionCtl.add(position);
     return _call('seek', {'positionMs': position.inMilliseconds, 'index': index});
   }
 

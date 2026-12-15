@@ -63,7 +63,7 @@ class SettingsScreen extends StatelessWidget {
             tile(
               id: id,
               label: Store.wallpaperNames[id]!,
-              picture: Image.asset(store.wallpaperAsset(id), fit: BoxFit.cover),
+              picture: Image.asset(store.wallpaperAsset(id), fit: BoxFit.cover, cacheWidth: 360),
             ),
           tile(
             id: 'random',
@@ -80,7 +80,7 @@ class SettingsScreen extends StatelessWidget {
                     childAspectRatio: 9 / 16,
                     physics: const NeverScrollableScrollPhysics(),
                     padding: EdgeInsets.zero,
-                    children: [for (final id in Store.wallpapers) Image.asset(store.wallpaperAsset(id), fit: BoxFit.cover)],
+                    children: [for (final id in Store.wallpapers) Image.asset(store.wallpaperAsset(id), fit: BoxFit.cover, cacheWidth: 180)],
                   ),
                 ),
                 Center(

@@ -57,7 +57,7 @@ class _HomeScreenState extends State<HomeScreen> {
       listenable: Listenable.merge([lib, player, store]),
       builder: (context, _) {
         final recent = store.recentSongIds(limit: 12).map(lib.byId).whereType<Song>().toList();
-        final newest = lib.newest.take(12).toList();
+        final newest = lib.newest.take(12).toList(); // sorted once per library load
         return SingleChildScrollView(
           padding: EdgeInsets.zero,
           child: Column(
@@ -87,9 +87,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         right: 0,
                         top: 0,
                         height: heroH,
-                        child: FlickerLight(
+                        child: FlickerImage(
+                          asset: 'assets/images/home_night_lit.jpg',
                           strength: weights[Hour.night]!,
-                          child: Image.asset('assets/images/home_night_lit.jpg', fit: BoxFit.cover),
                         ),
                       ),
                     if (weights[Hour.morning]! > 0.02)
@@ -98,15 +98,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         right: 0,
                         top: 0,
                         height: heroH,
-                        child: Opacity(
-                          opacity: weights[Hour.morning]!,
-                          child: const Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              PassingCloud(),
-                              DustMotes(color: Color(0xFFFFEECD)),
-                            ],
-                          ),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            PassingCloud(opacity: weights[Hour.morning]!),
+                            DustMotes(color: const Color(0xFFFFEECD), opacity: weights[Hour.morning]!),
+                          ],
                         ),
                       ),
                     if (weights[Hour.sunset]! > 0.02)
@@ -115,16 +112,14 @@ class _HomeScreenState extends State<HomeScreen> {
                         right: 0,
                         top: 0,
                         height: heroH,
-                        child: Opacity(
-                          opacity: weights[Hour.sunset]!,
-                          child: const Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              EmberGlow(),
-                              SwayingBranch(),
-                              DustMotes(color: Color(0xFFFF786E), count: 10, slowness: 1.4),
-                            ],
-                          ),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            EmberGlow(opacity: weights[Hour.sunset]!),
+                            SwayingBranch(opacity: weights[Hour.sunset]!),
+                            DustMotes(
+                                color: const Color(0xFFFF786E), count: 10, slowness: 1.4, opacity: weights[Hour.sunset]!),
+                          ],
                         ),
                       ),
                     Positioned(
