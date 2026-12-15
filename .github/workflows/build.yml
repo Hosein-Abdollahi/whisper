@@ -81,7 +81,8 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          flutter build apk --release
+          # Phones only (no x86 emulator code) and debug info kept out of the APK: a much smaller download
+          flutter build apk --release --target-platform android-arm,android-arm64 --split-debug-info=build/symbols
           VERSION=$(grep '^version:' pubspec.yaml | cut -d' ' -f2 | cut -d+ -f1)
           cp build/app/outputs/flutter-apk/app-release.apk "Whisper-$VERSION.apk"
           echo "APK=Whisper-$VERSION.apk" >> "$GITHUB_ENV"
