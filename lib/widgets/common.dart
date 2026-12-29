@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 
 import '../models/song.dart';
 import '../services/library.dart';
+import '../services/player.dart';
 import '../services/store.dart';
 import '../theme.dart';
+import 'ambient_clock.dart';
+import 'select.dart';
 
 /// Album art from the phone, with a fallback when a song has none.
 class ArtImage extends StatelessWidget {
@@ -23,8 +26,7 @@ class ArtImage extends StatelessWidget {
       if (b == null) return _fallback();
       // Decode the picture at the size it is drawn, not at full size: a 48 px row
       // no longer holds a 512 px picture in memory.
-      return LayoutBuilder(builder: (context, box) {
-        final shown = size ?? (box.hasBoundedWidth ? box.maxWidth : 512.0);
+      Widget picture(double shown) {
         final dpr = MediaQuery.devicePixelRatioOf(context);
         // Round up to a step of 64 px so nearby sizes share one decoded copy.
         final px = (((shown * dpr) / 64).ceil() * 64).clamp(64, 1024);
@@ -35,7 +37,10 @@ class ArtImage extends StatelessWidget {
           width: size,
           height: size,
         );
-      });
+      }
+
+      if (size != null) return picture(size!);
+      return LayoutBuilder(builder: (_, box) => picture(box.hasBoundedWidth ? box.maxWidth : 512.0));
     }
 
     if (lib.hasArt(albumId)) return fromBytes(lib.cachedArt(albumId));
@@ -229,38 +234,21 @@ class CrossDivider extends StatelessWidget {
 
 /// A photo of a light that mostly holds steady, then stutters and nearly dies, like a
 /// failing lamp. Drawn straight with a changing opacity (no extra layer every frame).
-class FlickerImage extends StatefulWidget {
+class FlickerImage extends StatelessWidget {
   final String asset;
   final double strength;
   const FlickerImage({super.key, required this.asset, this.strength = 1});
 
   @override
-  State<FlickerImage> createState() => _FlickerImageState();
+  Widget build(BuildContext context) => Image.asset(
+        asset,
+        fit: BoxFit.cover,
+        opacity: _FlickerOpacity(AmbientClock.of(context), strength),
+        gaplessPlayback: true,
+      );
 }
 
-class _FlickerImageState extends State<FlickerImage> with SingleTickerProviderStateMixin {
-  late final AnimationController _c =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 6700))..repeat();
-  late _FlickerOpacity _opacity = _FlickerOpacity(_c, widget.strength);
-
-  @override
-  void didUpdateWidget(FlickerImage old) {
-    super.didUpdateWidget(old);
-    if (old.strength != widget.strength) _opacity = _FlickerOpacity(_c, widget.strength);
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) =>
-      Image.asset(widget.asset, fit: BoxFit.cover, opacity: _opacity, gaplessPlayback: true);
-}
-
-class _FlickerOpacity extends Animation<double> with AnimationWithParentMixin<double> {
+class _FlickerOpacity extends Animation<double> {
   static const _keys = <List<double>>[
     [0, .8], [.03, .3], [.05, .85], [.08, .2], [.10, .78], [.31, .7], [.34, .82], [.50, .66],
     [.52, .05], [.55, .6], [.56, .1], [.59, .75], [.78, .62], [.81, .8], [.93, .72], [.95, .25],
@@ -278,14 +266,23 @@ class _FlickerOpacity extends Animation<double> with AnimationWithParentMixin<do
     return .8;
   }
 
-
-  @override
-  final Animation<double> parent;
+  final AmbientClock? clock;
   final double strength;
-  _FlickerOpacity(this.parent, this.strength);
+  _FlickerOpacity(this.clock, this.strength);
 
   @override
-  double get value => (flicker(parent.value) * strength).clamp(0.0, 1.0);
+  double get value => (flicker(AmbientClock.instance.loop(6.7)) * strength).clamp(0.0, 1.0);
+
+  @override
+  void addListener(VoidCallback listener) => clock?.addListener(listener);
+  @override
+  void removeListener(VoidCallback listener) => clock?.removeListener(listener);
+  @override
+  void addStatusListener(AnimationStatusListener listener) {}
+  @override
+  void removeStatusListener(AnimationStatusListener listener) {}
+  @override
+  AnimationStatus get status => AnimationStatus.forward;
 }
 
 /// The chosen wallpaper behind a screen, darkened by the Darkness setting.
@@ -296,8 +293,9 @@ class Wallpaper extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = Store.instance;
-    return ListenableBuilder(
-      listenable: store,
+    return Select(
+      on: store,
+      pick: () => (store.currentWallpaper, store.darkness),
       builder: (context, _) {
         final d = store.darkness.clamp(0.0, 0.95);
         return Stack(
@@ -358,13 +356,28 @@ class SectionLabel extends StatelessWidget {
       Padding(padding: padding, child: Text(text, style: V.label(12, color: V.bone, spacing: 2.5)));
 }
 
+/// Rebuilds only this small piece when [song] starts or stops being the current one.
+class IfCurrent extends StatelessWidget {
+  final Song song;
+  final Widget Function(BuildContext context, bool current) builder;
+  const IfCurrent({super.key, required this.song, required this.builder});
+
+  @override
+  Widget build(BuildContext context) {
+    final player = Player.instance;
+    return Select<bool>(on: player, pick: () => player.current?.id == song.id, builder: builder);
+  }
+}
+
 /// One song in a list: art, title, subtitle and an optional trailing widget.
 class SongRow extends StatelessWidget {
   final Song song;
   final String? subtitle;
   final Widget? leading;
   final Widget? trailing;
-  final bool highlighted;
+
+  /// Shows the title in red while this song is the one playing.
+  final bool markCurrent;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
@@ -374,10 +387,15 @@ class SongRow extends StatelessWidget {
     this.subtitle,
     this.leading,
     this.trailing,
-    this.highlighted = false,
+    this.markCurrent = false,
     this.onTap,
     this.onLongPress,
   });
+
+  Widget _title(BuildContext context, bool current) => Text(song.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: V.serif(18, color: current ? V.crimsonLight : V.boneBright));
 
   @override
   Widget build(BuildContext context) {
@@ -395,10 +413,7 @@ class SongRow extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(song.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: V.serif(18, color: highlighted ? V.crimsonLight : V.boneBright)),
+                  if (markCurrent) IfCurrent(song: song, builder: _title) else _title(context, false),
                   Text(subtitle ?? song.artist,
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: V.serif(15, color: V.muted, italic: true)),
                 ],

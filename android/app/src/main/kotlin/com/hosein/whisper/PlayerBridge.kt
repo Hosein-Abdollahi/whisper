@@ -1,10 +1,12 @@
 package com.hosein.whisper
 
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -47,7 +49,12 @@ object PlayerBridge {
             val c = try { future.get() } catch (e: Exception) { null } ?: return@addListener
             controller = c
             c.addListener(object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) = sendState()
+                override fun onEvents(player: Player, events: Player.Events) {
+                    if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
+                        orderChanged = true
+                    }
+                    sendState()
+                }
             })
             val queued = ArrayList(waiting)
             waiting.clear()
@@ -72,12 +79,22 @@ object PlayerBridge {
 
     fun handle(ctx: Context, method: String, args: Map<*, *>?, result: MethodChannel.Result) {
         when (method) {
+            // The tapped song comes alone, so it starts at once; "fillQueue" brings the others.
             "setQueue" -> withController(ctx) { c ->
-                @Suppress("UNCHECKED_CAST")
-                val items = (args?.get("items") as? List<Map<String, Any?>>).orEmpty().map(::toMediaItem)
-                val start = (args?.get("start") as? Number)?.toInt() ?: 0
-                c.setMediaItems(items, start.coerceIn(0, (items.size - 1).coerceAtLeast(0)), 0L)
+                generation = (args?.get("generation") as? Number)?.toInt() ?: 0
+                c.setMediaItems(mediaItems(args), 0, 0L)
                 c.prepare()
+                result.success(null)
+            }
+            "fillQueue" -> withController(ctx) { c ->
+                // Ignored if another song was tapped in the meantime.
+                if ((args?.get("generation") as? Number)?.toInt() == generation) {
+                    val items = mediaItems(args)
+                    val before = ((args?.get("before") as? Number)?.toInt() ?: 0).coerceIn(0, items.size)
+                    // The songs after it first: Flutter counts from the tapped song until all are here.
+                    if (before < items.size) c.addMediaItems(items.subList(before, items.size))
+                    if (before > 0) c.addMediaItems(0, items.subList(0, before))
+                }
                 result.success(null)
             }
             "play" -> withController(ctx) { it.play(); result.success(null) }
@@ -103,7 +120,7 @@ object PlayerBridge {
                 PlaybackService.instance?.setLiked(args?.get("liked") == true)
                 result.success(null)
             }
-            "refresh" -> { sendState(); result.success(null) }
+            "refresh" -> { orderChanged = true; sendState(); result.success(null) }
             else -> result.notImplemented()
         }
     }
@@ -122,19 +139,28 @@ object PlayerBridge {
         return true
     }
 
-    private fun toMediaItem(m: Map<String, Any?>): MediaItem {
-        val albumId = (m["albumId"] as? Number)?.toLong() ?: -1L
-        val meta = MediaMetadata.Builder()
-            .setTitle(m["title"] as? String)
-            .setArtist(m["artist"] as? String)
-            .setAlbumTitle(m["album"] as? String)
-            .setIsPlayable(true)
-        if (albumId >= 0) meta.setArtworkUri(Uri.parse("content://media/external/audio/albumart/$albumId"))
-        return MediaItem.Builder()
-            .setMediaId((m["id"] ?: "").toString())
-            .setUri(Uri.parse(m["uri"] as? String ?: ""))
-            .setMediaMetadata(meta.build())
-            .build()
+    /** Songs arrive as one list per field. */
+    private fun mediaItems(args: Map<*, *>?): List<MediaItem> {
+        val ids = args?.get("ids") as? LongArray
+        if (args == null || ids == null) return emptyList()
+        val albumIds = args["albumIds"] as? LongArray
+        val titles = args["titles"] as? List<*>
+        val artists = args["artists"] as? List<*>
+        val albums = args["albums"] as? List<*>
+        return ids.mapIndexed { i, id ->
+            val meta = MediaMetadata.Builder()
+                .setTitle(titles?.getOrNull(i) as? String)
+                .setArtist(artists?.getOrNull(i) as? String)
+                .setAlbumTitle(albums?.getOrNull(i) as? String)
+                .setIsPlayable(true)
+            val albumId = albumIds?.getOrNull(i) ?: -1L
+            if (albumId >= 0) meta.setArtworkUri(Uri.parse("content://media/external/audio/albumart/$albumId"))
+            MediaItem.Builder()
+                .setMediaId(id.toString())
+                .setUri(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id))
+                .setMediaMetadata(meta.build())
+                .build()
+        }
     }
 
     /** Song order as it will play (follows shuffle). */
@@ -150,7 +176,11 @@ object PlayerBridge {
         return out
     }
 
-    private var lastOrderKey = ""
+    /** Which queue is loaded. Flutter ignores reports about an older one. */
+    private var generation = 0
+
+    /** The order only changes with the queue or shuffle, so it is sent only then. */
+    private var orderChanged = true
 
     fun sendState() {
         val c = controller ?: return
@@ -172,12 +202,11 @@ object PlayerBridge {
             "speed" to c.playbackParameters.speed.toDouble(),
             "ended" to (c.playbackState == Player.STATE_ENDED),
             "count" to count,
+            "generation" to generation,
         )
-        // The order only changes with the queue or shuffle, so send it only then.
-        val key = "$count/${c.shuffleModeEnabled}/${c.currentTimeline.hashCode()}"
-        if (key != lastOrderKey) {
-            lastOrderKey = key
-            state["order"] = order(c)
+        if (orderChanged) {
+            orderChanged = false
+            state["order"] = if (c.shuffleModeEnabled) order(c) else null // null: the queue's own order
         }
         ch.invokeMethod("state", state)
     }

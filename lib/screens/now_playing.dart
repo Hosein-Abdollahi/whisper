@@ -1,13 +1,13 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import '../services/native_player.dart';
 
 import '../models/song.dart';
 import '../services/player.dart';
 import '../services/store.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/select.dart';
 import 'shell.dart';
 
 /// The now-playing screen: crosses background, framed cover, diamond play button.
@@ -43,10 +43,10 @@ class NowPlayingScreen extends StatelessWidget {
             ),
           ),
           SafeArea(
-            child: ListenableBuilder(
-              listenable: Listenable.merge([p, Store.instance]),
-              builder: (context, _) {
-                final s = p.current;
+            child: Select(
+              on: p,
+              pick: () => p.current,
+              builder: (context, s) {
                 if (s == null) {
                   return Center(child: Text('Nothing playing', style: V.serif(20, color: V.muted, italic: true)));
                 }
@@ -56,17 +56,18 @@ class NowPlayingScreen extends StatelessWidget {
                     children: [
                       _Header(song: s),
                       const Spacer(flex: 2),
-                      _Cover(song: s),
+                      // The cover's wide shadows are drawn once, not with every step of the bar.
+                      RepaintBoundary(child: _Cover(song: s)),
                       const SizedBox(height: 14),
                       const CrossDivider(),
                       const Spacer(flex: 2),
                       _TitleRow(song: s),
                       const SizedBox(height: 18),
-                      _Progress(song: s),
+                      RepaintBoundary(child: _Progress(song: s)),
                       const Spacer(flex: 1),
-                      _Controls(),
+                      const _Controls(),
                       const Spacer(flex: 1),
-                      _UpNext(song: p.upNext),
+                      Select(on: p, pick: () => p.upNext, builder: (_, next) => _UpNext(song: next)),
                     ],
                   ),
                 );
@@ -147,7 +148,6 @@ class _TitleRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = Store.instance;
-    final liked = store.isLiked(song.id);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -158,15 +158,21 @@ class _TitleRow extends StatelessWidget {
               Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: V.blackletter(40)),
               const SizedBox(height: 4),
               Text(song.artist,
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: V.serif(19, color: const Color(0xFFC9A7AD), italic: true)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: V.serif(19, color: const Color(0xFFC9A7AD), italic: true)),
             ],
           ),
         ),
-        IconButton(
-          tooltip: liked ? 'Remove from liked songs' : 'Add to liked songs',
-          onPressed: () => store.toggleLike(song.id),
-          icon: Icon(liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-              color: liked ? V.crimsonLight : V.silver, size: 26),
+        Select(
+          on: store,
+          pick: () => store.isLiked(song.id),
+          builder: (context, liked) => IconButton(
+            tooltip: liked ? 'Remove from liked songs' : 'Add to liked songs',
+            onPressed: () => store.toggleLike(song.id),
+            icon: Icon(liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                color: liked ? V.crimsonLight : V.silver, size: 26),
+          ),
         ),
       ],
     );
@@ -183,14 +189,16 @@ class _Progress extends StatefulWidget {
 
 class _ProgressState extends State<_Progress> {
   double? _dragging;
+  final _audio = Player.instance.audio;
+  late final Stream<Duration> _positions = _audio.positionStream;
 
   @override
   Widget build(BuildContext context) {
-    final p = Player.instance;
     return StreamBuilder<Duration>(
-      stream: p.audio.positionStream,
+      stream: _positions,
+      initialData: _audio.position,
       builder: (context, snap) {
-        final dur = p.audio.duration ?? widget.song.duration;
+        final dur = _audio.duration ?? widget.song.duration;
         final total = math.max(dur.inMilliseconds, 1).toDouble();
         final pos = (snap.data ?? Duration.zero).inMilliseconds.toDouble().clamp(0.0, total);
         final value = _dragging ?? pos;
@@ -211,7 +219,7 @@ class _ProgressState extends State<_Progress> {
                 value: value.clamp(0.0, total),
                 onChanged: (v) => setState(() => _dragging = v),
                 onChangeEnd: (v) {
-                  p.audio.seek(Duration(milliseconds: v.round()));
+                  _audio.seek(Duration(milliseconds: v.round()));
                   setState(() => _dragging = null);
                 },
               ),
@@ -268,14 +276,15 @@ class _DiamondThumb extends SliderComponentShape {
 }
 
 class _Controls extends StatelessWidget {
-  // Not const on purpose: it must rebuild when shuffle or repeat changes.
-  // ignore: prefer_const_constructors_in_immutables
-  _Controls();
+  const _Controls();
 
   @override
   Widget build(BuildContext context) {
     final p = Player.instance;
-    final loop = p.loop;
+    return Select(on: p, pick: () => (p.shuffle, p.loop), builder: (context, _) => _row(p, p.loop));
+  }
+
+  Widget _row(Player p, LoopMode loop) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -290,12 +299,10 @@ class _Controls extends StatelessWidget {
           onPressed: p.previous,
           icon: const Icon(Icons.skip_previous_rounded, color: V.bone),
         ),
-        StreamBuilder<PlayerState>(
-          stream: p.audio.playerStateStream,
-          builder: (context, snap) {
-            final playing = snap.data?.playing ?? p.playing;
-            return DiamondButton(playing: playing, onTap: p.togglePlay);
-          },
+        Select(
+          on: p,
+          pick: () => p.playing,
+          builder: (context, playing) => DiamondButton(playing: playing, onTap: p.togglePlay),
         ),
         IconButton(
           tooltip: 'Next',

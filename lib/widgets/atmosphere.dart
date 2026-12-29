@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import 'ambient_clock.dart';
+
 /// Quiet motion for the home photo. All positions are given for a 390 x 440 photo
 /// and scaled to the real width.
 
@@ -31,9 +33,7 @@ class DustMotes extends StatefulWidget {
   State<DustMotes> createState() => _DustMotesState();
 }
 
-class _DustMotesState extends State<DustMotes> with SingleTickerProviderStateMixin {
-  late final AnimationController _c =
-      AnimationController(vsync: this, duration: const Duration(seconds: 60))..repeat();
+class _DustMotesState extends State<DustMotes> {
   late final List<_Mote> _motes;
 
   @override
@@ -48,16 +48,10 @@ class _DustMotesState extends State<DustMotes> with SingleTickerProviderStateMix
   }
 
   @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return IgnorePointer(
       child: CustomPaint(
-        painter: _DustPainter(_c, _motes, widget.color, widget.opacity),
+        painter: _DustPainter(AmbientClock.of(context), _motes, widget.color, widget.opacity),
         size: Size.infinite,
       ),
     );
@@ -65,11 +59,10 @@ class _DustMotesState extends State<DustMotes> with SingleTickerProviderStateMix
 }
 
 class _DustPainter extends CustomPainter {
-  final Animation<double> t;
   final List<_Mote> motes;
   final Color color;
   final double opacity;
-  _DustPainter(this.t, this.motes, this.color, this.opacity) : super(repaint: t);
+  _DustPainter(AmbientClock? clock, this.motes, this.color, this.opacity) : super(repaint: clock);
 
   // The soft glow around each mote is blurred once into a small picture and reused,
   // instead of blurring every mote on every frame.
@@ -107,7 +100,7 @@ class _DustPainter extends CustomPainter {
     final half = _refSize * 2.2 * s + _sigma * 3;
     canvas.save();
     canvas.clipPath(_beam(s));
-    final seconds = t.value * 60;
+    final seconds = AmbientClock.instance.seconds;
     final glow = Paint()..filterQuality = FilterQuality.low;
     final dot = Paint()..color = color;
     for (final m in motes) {
@@ -130,19 +123,21 @@ class _DustPainter extends CustomPainter {
 }
 
 /// Every half minute or so, a cloud passes outside and the room dims for a few seconds.
-class PassingCloud extends StatefulWidget {
+class PassingCloud extends StatelessWidget {
   final double opacity;
   const PassingCloud({super.key, this.opacity = 1});
 
   @override
-  State<PassingCloud> createState() => _PassingCloudState();
+  Widget build(BuildContext context) => IgnorePointer(
+        child: CustomPaint(painter: _CloudPainter(AmbientClock.of(context), opacity), size: Size.infinite),
+      );
 }
 
-class _PassingCloudState extends State<PassingCloud> with SingleTickerProviderStateMixin {
-  late final AnimationController _c =
-      AnimationController(vsync: this, duration: const Duration(seconds: 28))..repeat();
+class _CloudPainter extends CustomPainter {
+  final double opacity;
+  _CloudPainter(AmbientClock? clock, this.opacity) : super(repaint: clock);
 
-  double _value(double t) {
+  static double _value(double t) {
     if (t < 0.38 || t > 0.72) return 0;
     if (t < 0.52) return 0.17 * (t - 0.38) / 0.14;
     if (t < 0.60) return 0.17 - 0.05 * (t - 0.52) / 0.08;
@@ -150,24 +145,14 @@ class _PassingCloudState extends State<PassingCloud> with SingleTickerProviderSt
   }
 
   @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
+  void paint(Canvas canvas, Size size) {
+    final v = _value(AmbientClock.instance.loop(28)) * opacity;
+    if (v <= 0) return; // nothing to draw for most of the cycle
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF0A080C).withOpacity(v));
   }
 
   @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (context, _) {
-          final v = _value(_c.value) * widget.opacity;
-          // Nothing to draw for most of the cycle.
-          return v <= 0 ? const SizedBox.expand() : ColoredBox(color: const Color(0xFF0A080C).withOpacity(v));
-        },
-      ),
-    );
-  }
+  bool shouldRepaint(_CloudPainter old) => old.opacity != opacity;
 }
 
 /// A soft, blurred branch shadow swaying across the window.
@@ -179,10 +164,7 @@ class SwayingBranch extends StatefulWidget {
   State<SwayingBranch> createState() => _SwayingBranchState();
 }
 
-class _SwayingBranchState extends State<SwayingBranch> with SingleTickerProviderStateMixin {
-  late final AnimationController _c =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 6500))..repeat(reverse: true);
-
+class _SwayingBranchState extends State<SwayingBranch> {
   // The blurred leaves are drawn once per size; each frame only moves and turns that picture.
   ui.Image? _image;
   Size _imageSize = Size.zero;
@@ -215,20 +197,20 @@ class _SwayingBranchState extends State<SwayingBranch> with SingleTickerProvider
 
   @override
   void dispose() {
-    _c.dispose();
     _image?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final clock = AmbientClock.of(context);
     return IgnorePointer(
       child: LayoutBuilder(builder: (context, box) {
         final size = Size(box.maxWidth, box.maxHeight);
         if (size.isEmpty || widget.opacity <= 0) return const SizedBox.expand();
         return CustomPaint(
           size: size,
-          painter: _BranchPainter(_c, _branch(size), widget.opacity),
+          painter: _BranchPainter(clock, _branch(size), widget.opacity),
         );
       }),
     );
@@ -236,15 +218,14 @@ class _SwayingBranchState extends State<SwayingBranch> with SingleTickerProvider
 }
 
 class _BranchPainter extends CustomPainter {
-  final Animation<double> t;
   final ui.Image image;
   final double opacity;
-  _BranchPainter(this.t, this.image, this.opacity) : super(repaint: t);
+  _BranchPainter(AmbientClock? clock, this.image, this.opacity) : super(repaint: clock);
 
   @override
   void paint(Canvas canvas, Size size) {
     final s = size.width / 390;
-    final v = Curves.easeInOut.transform(t.value);
+    final v = Curves.easeInOut.transform(AmbientClock.instance.swing(6.5));
     final angle = (-4 + 7 * v) * math.pi / 180;
     canvas.save();
     canvas.translate((-30 + 48 * v) * s, (6 - 10 * v) * s);
@@ -267,42 +248,35 @@ class _BranchPainter extends CustomPainter {
 }
 
 /// The red glow around the sunset window slowly brightens and fades.
-class EmberGlow extends StatefulWidget {
+class EmberGlow extends StatelessWidget {
   final double opacity;
   const EmberGlow({super.key, this.opacity = 1});
 
   @override
-  State<EmberGlow> createState() => _EmberGlowState();
+  Widget build(BuildContext context) => IgnorePointer(
+        child: CustomPaint(painter: _EmberPainter(AmbientClock.of(context), opacity), size: Size.infinite),
+      );
 }
 
-class _EmberGlowState extends State<EmberGlow> with SingleTickerProviderStateMixin {
-  late final AnimationController _c =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 4500))..repeat(reverse: true);
+class _EmberPainter extends CustomPainter {
+  final double opacity;
+  _EmberPainter(AmbientClock? clock, this.opacity) : super(repaint: clock);
 
   @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (context, _) {
-          final o = (0.55 + 0.45 * Curves.easeInOut.transform(_c.value)) * widget.opacity;
-          return DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(-0.08, -0.4),
-                radius: 0.55,
-                colors: [const Color(0xFFD21423).withOpacity((0x38 / 255) * o), const Color(0x00D21423)],
-              ),
-            ),
-          );
-        },
-      ),
+  void paint(Canvas canvas, Size size) {
+    final o = (0.55 + 0.45 * Curves.easeInOut.transform(AmbientClock.instance.swing(4.5))) * opacity;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-0.08, -0.4),
+          radius: 0.55,
+          colors: [const Color(0xFFD21423).withOpacity((0x38 / 255) * o), const Color(0x00D21423)],
+        ).createShader(rect),
     );
   }
+
+  @override
+  bool shouldRepaint(_EmberPainter old) => old.opacity != opacity;
 }

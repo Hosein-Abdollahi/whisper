@@ -6,6 +6,7 @@ import '../services/player.dart';
 import '../services/store.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/select.dart';
 import 'shell.dart';
 
 /// A playlist's cover: the cover of the last song added to it.
@@ -130,8 +131,9 @@ class PlaylistsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = Store.instance;
-    return ListenableBuilder(
-      listenable: Listenable.merge([store, Library.instance]),
+    return Select(
+      on: Listenable.merge([store, Library.instance]),
+      pick: () => (store.playlistsVersion, store.likedVersion, Library.instance.version),
       builder: (context, _) {
         final lists = store.playlists;
         return SafeArea(
@@ -251,15 +253,15 @@ class PlaylistScreen extends StatelessWidget {
     final store = Store.instance;
     final lib = Library.instance;
     final player = Player.instance;
-    return ListenableBuilder(
-      listenable: Listenable.merge([store, lib, player]),
+    return Select(
+      on: Listenable.merge([store, lib]),
+      pick: () => (liked ? store.likedVersion : store.playlistsVersion, lib.version),
       builder: (context, _) {
         final p = liked ? null : store.playlistById(playlistId ?? '');
         if (!liked && p == null) return const SafeArea(child: BackBar());
         final ids = liked ? store.liked.reversed.toList() : p!.songIds;
         final songs = ids.map(lib.byId).whereType<Song>().toList();
         final length = songs.fold(Duration.zero, (a, s) => a + s.duration);
-        final current = player.current?.id;
 
         Widget header = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -327,7 +329,7 @@ class PlaylistScreen extends StatelessWidget {
                         const SizedBox(height: 4),
                         Text(liked ? 'Liked' : p!.name, style: V.blackletter(32)),
                         if (!liked && p!.description.isNotEmpty)
-                          Text(p!.description, style: V.serif(15, color: V.soft, italic: true)),
+                          Text(p.description, style: V.serif(15, color: V.soft, italic: true)),
                         const SizedBox(height: 4),
                         Text('${songs.length} SONGS · ${formatLength(length)}', style: V.label(9, spacing: 2)),
                       ],
@@ -368,7 +370,7 @@ class PlaylistScreen extends StatelessWidget {
           return SongRow(
             key: key,
             song: s,
-            highlighted: s.id == current,
+            markCurrent: true,
             leading: p != null
                 ? ReorderableDragStartListener(
                     index: i,
@@ -393,7 +395,7 @@ class PlaylistScreen extends StatelessWidget {
         return SafeArea(
           bottom: false,
           child: p == null
-              ? ListView(children: [header, for (var i = 0; i < songs.length; i++) row(i)])
+              ? ListView.builder(itemCount: songs.length + 1, itemBuilder: (_, i) => i == 0 ? header : row(i - 1))
               : ReorderableListView.builder(
                   header: header,
                   buildDefaultDragHandles: false,

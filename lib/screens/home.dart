@@ -11,26 +11,102 @@ import '../services/store.dart';
 import '../theme.dart';
 import '../widgets/atmosphere.dart';
 import '../widgets/common.dart';
+import '../widgets/select.dart';
 import 'settings.dart';
 import 'shell.dart';
 
 /// Home: the church window, lit by the real time of day.
-class HomeScreen extends StatefulWidget {
+class HomeScreen extends StatelessWidget {
   final VoidCallback onOpenLibrary;
   const HomeScreen({super.key, required this.onOpenLibrary});
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  Widget build(BuildContext context) {
+    final lib = Library.instance;
+    final store = Store.instance;
+    return SingleChildScrollView(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _Hero(),
+          const SizedBox(height: 22),
+          Select(
+            on: Listenable.merge([lib, store]),
+            pick: () => (lib.version, store.playsVersion),
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _shelves(lib, store),
+            ),
+          ),
+          const SizedBox(height: 28),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _shelves(Library lib, Store store) {
+    final recent = store.recentSongIds(limit: 12).map(lib.byId).whereType<Song>().toList();
+    final newest = lib.newest.take(12).toList(); // sorted once per library load
+    return [
+      if (lib.loading && !lib.loaded)
+        const Padding(
+          padding: EdgeInsets.all(40),
+          child: Center(child: CircularProgressIndicator(color: V.crimson, strokeWidth: 1.5)),
+        )
+      else if (lib.permissionDenied)
+        _Message(
+          title: 'The doors are shut',
+          body: 'Whisper needs permission to read the music on your phone.',
+          button: 'ALLOW ACCESS',
+          onTap: () async {
+            if (await lib.isPermanentlyDenied) {
+              await openAppSettings();
+            } else {
+              await lib.load();
+            }
+          },
+        )
+      else if (lib.loaded && lib.songs.isEmpty)
+        _Message(
+          title: 'An empty church',
+          body: lib.error != null
+              ? 'Could not read your music: ${lib.error}'
+              : 'No songs found. Copy music files to your phone (for example the Music folder), then reopen Whisper.',
+          button: 'LOOK AGAIN',
+          onTap: lib.load,
+        )
+      else ...[
+        if (recent.isNotEmpty) ...[
+          _SectionTitle('RECENTLY PLAYED'),
+          _SongShelf(songs: recent),
+          const SizedBox(height: 22),
+        ],
+        _SectionTitle('NEWLY ADDED', action: 'See all', onAction: onOpenLibrary),
+        _SongShelf(songs: newest),
+      ],
+    ];
+  }
 }
 
-class _HomeScreenState extends State<HomeScreen> {
-  late Timer _clock;
-  DateTime _now = DateTime.now();
+/// The window, the hour's name and its mix. Looks at the clock every half minute.
+class _Hero extends StatefulWidget {
+  const _Hero();
+
+  @override
+  State<_Hero> createState() => _HeroState();
+}
+
+class _HeroState extends State<_Hero> {
+  late final Timer _clock;
+  bool _visible = true;
 
   @override
   void initState() {
     super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 30), (_) => setState(() => _now = DateTime.now()));
+    _clock = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_visible) setState(() {});
+    });
   }
 
   @override
@@ -41,188 +117,152 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final lib = Library.instance;
-    final player = Player.instance;
     final store = Store.instance;
-    final weights = store.followClock
-        ? hourWeights(_now)
-        : {Hour.morning: 0.0, Hour.day: 0.0, Hour.sunset: 0.0, Hour.night: 1.0};
-    final hour = strongestHour(weights);
-    final info = hours[hour]!;
-    final width = MediaQuery.of(context).size.width;
-    final heroH = width * 880 / 780;
-    final clock = '${_now.hour}:${_now.minute.toString().padLeft(2, '0')}';
+    _visible = TickerMode.valuesOf(context).enabled;
+    return Select(on: store, pick: () => store.followClock, builder: _build);
+  }
 
-    return ListenableBuilder(
-      listenable: Listenable.merge([lib, player, store]),
-      builder: (context, _) {
-        final recent = store.recentSongIds(limit: 12).map(lib.byId).whereType<Song>().toList();
-        final newest = lib.newest.take(12).toList(); // sorted once per library load
-        return SingleChildScrollView(
-          padding: EdgeInsets.zero,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                height: heroH + 40,
-                child: Stack(
-                  children: [
-                    // The four lights of the day, cross-faded by the clock.
-                    for (final h in Hour.values)
-                      if (weights[h]! > 0.001)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          top: 0,
-                          height: heroH,
-                          child: AnimatedOpacity(
-                            opacity: weights[h]!,
-                            duration: const Duration(seconds: 2),
-                            child: Image.asset(hours[h]!.image, fit: BoxFit.cover),
-                          ),
-                        ),
-                    if (weights[Hour.night]! > 0.001)
+  Widget _build(BuildContext context, bool followClock) {
+    final now = DateTime.now();
+    final lib = Library.instance;
+    final weights =
+        followClock ? hourWeights(now) : {Hour.morning: 0.0, Hour.day: 0.0, Hour.sunset: 0.0, Hour.night: 1.0};
+    final info = hours[strongestHour(weights)]!;
+    final heroH = MediaQuery.sizeOf(context).width * 880 / 780;
+    final clock = '${now.hour}:${now.minute.toString().padLeft(2, '0')}';
+
+    return SizedBox(
+      height: heroH + 40,
+      child: Stack(
+        children: [
+          // The light has its own layer, so its slow motion never redraws the text or the lists.
+          Positioned.fill(
+            child: RepaintBoundary(
+              child: Stack(
+                children: [
+                  // The four lights of the day, cross-faded by the clock.
+                  for (final h in Hour.values)
+                    if (weights[h]! > 0.001)
                       Positioned(
                         left: 0,
                         right: 0,
                         top: 0,
                         height: heroH,
-                        child: FlickerImage(
-                          asset: 'assets/images/home_night_lit.jpg',
-                          strength: weights[Hour.night]!,
+                        child: AnimatedOpacity(
+                          opacity: weights[h]!,
+                          duration: const Duration(seconds: 2),
+                          child: Image.asset(hours[h]!.image, fit: BoxFit.cover),
                         ),
                       ),
-                    if (weights[Hour.morning]! > 0.02)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        top: 0,
-                        height: heroH,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            PassingCloud(opacity: weights[Hour.morning]!),
-                            DustMotes(color: const Color(0xFFFFEECD), opacity: weights[Hour.morning]!),
-                          ],
-                        ),
-                      ),
-                    if (weights[Hour.sunset]! > 0.02)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        top: 0,
-                        height: heroH,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            EmberGlow(opacity: weights[Hour.sunset]!),
-                            SwayingBranch(opacity: weights[Hour.sunset]!),
-                            DustMotes(
-                                color: const Color(0xFFFF786E), count: 10, slowness: 1.4, opacity: weights[Hour.sunset]!),
-                          ],
-                        ),
-                      ),
+                  if (weights[Hour.night]! > 0.001)
                     Positioned(
                       left: 0,
                       right: 0,
                       top: 0,
                       height: heroH,
-                      child: const DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Color(0x99050304), Color(0x00050304), Color(0x00050304), V.black],
-                            stops: [0, 0.2, 0.52, 1],
-                          ),
-                        ),
+                      child: FlickerImage(
+                        asset: 'assets/images/home_night_lit.jpg',
+                        strength: weights[Hour.night]!,
                       ),
                     ),
-                    SafeArea(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('$clock · ${info.partOfDay}',
-                                style: V.label(10, color: V.bone).copyWith(
-                                    shadows: const [Shadow(color: Colors.black, blurRadius: 8)])),
-                            const SizedBox(height: 4),
-                            Text(info.name,
-                                style: V.blackletter(38).copyWith(
-                                    shadows: const [Shadow(color: Colors.black, blurRadius: 12)])),
-                          ],
-                        ),
-                            ),
-                            IconButton(
-                              tooltip: 'Settings',
-                              onPressed: () => pushPage(context, const SettingsScreen()),
-                              icon: const Icon(Icons.tune_rounded, color: V.bone,
-                                  shadows: [Shadow(color: Colors.black, blurRadius: 8)]),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                  if (weights[Hour.morning]! > 0.02)
                     Positioned(
-                      left: 20,
-                      right: 20,
-                      bottom: 0,
-                      child: _HourCard(
-                        info: info,
-                        enabled: lib.songs.isNotEmpty,
-                        onPlay: () => player.playList(lib.songs, shuffled: true),
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      height: heroH,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          PassingCloud(opacity: weights[Hour.morning]!),
+                          DustMotes(color: const Color(0xFFFFEECD), opacity: weights[Hour.morning]!),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 22),
-              if (lib.loading && !lib.loaded)
-                const Padding(
-                  padding: EdgeInsets.all(40),
-                  child: Center(child: CircularProgressIndicator(color: V.crimson, strokeWidth: 1.5)),
-                )
-              else if (lib.permissionDenied)
-                _Message(
-                  title: 'The doors are shut',
-                  body: 'Whisper needs permission to read the music on your phone.',
-                  button: 'ALLOW ACCESS',
-                  onTap: () async {
-                    if (await lib.isPermanentlyDenied) {
-                      await openAppSettings();
-                    } else {
-                      await lib.load();
-                    }
-                  },
-                )
-              else if (lib.loaded && lib.songs.isEmpty)
-                _Message(
-                  title: 'An empty church',
-                  body: lib.error != null
-                      ? 'Could not read your music: ${lib.error}'
-                      : 'No songs found. Copy music files to your phone (for example the Music folder), then reopen Whisper.',
-                  button: 'LOOK AGAIN',
-                  onTap: lib.load,
-                )
-              else ...[
-                if (recent.isNotEmpty) ...[
-                  _SectionTitle('RECENTLY PLAYED'),
-                  _SongShelf(songs: recent),
-                  const SizedBox(height: 22),
+                  if (weights[Hour.sunset]! > 0.02)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      height: heroH,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          EmberGlow(opacity: weights[Hour.sunset]!),
+                          SwayingBranch(opacity: weights[Hour.sunset]!),
+                          DustMotes(
+                              color: const Color(0xFFFF786E), count: 10, slowness: 1.4, opacity: weights[Hour.sunset]!),
+                        ],
+                      ),
+                    ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: heroH,
+                    child: const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0x99050304), Color(0x00050304), Color(0x00050304), V.black],
+                          stops: [0, 0.2, 0.52, 1],
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
-                _SectionTitle('NEWLY ADDED', action: 'See all', onAction: widget.onOpenLibrary),
-                _SongShelf(songs: newest),
-              ],
-              const SizedBox(height: 28),
-            ],
+              ),
+            ),
           ),
-        );
-      },
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('$clock · ${info.partOfDay}',
+                            style: V
+                                .label(10, color: V.bone)
+                                .copyWith(shadows: const [Shadow(color: Colors.black, blurRadius: 8)])),
+                        const SizedBox(height: 4),
+                        Text(info.name,
+                            style: V
+                                .blackletter(38)
+                                .copyWith(shadows: const [Shadow(color: Colors.black, blurRadius: 12)])),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Settings',
+                    onPressed: () => pushPage(context, const SettingsScreen()),
+                    icon: const Icon(Icons.tune_rounded,
+                        color: V.bone, shadows: [Shadow(color: Colors.black, blurRadius: 8)]),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 0,
+            child: Select(
+              on: lib,
+              pick: () => lib.songs.isNotEmpty,
+              builder: (context, any) => _HourCard(
+                info: info,
+                enabled: any,
+                onPlay: () => Player.instance.playList(lib.songs, shuffled: true),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

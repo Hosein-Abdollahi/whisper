@@ -5,6 +5,7 @@ import '../services/library.dart';
 import '../services/player.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/select.dart';
 import 'album.dart';
 import 'shell.dart';
 
@@ -36,29 +37,44 @@ class _LibraryScreenState extends State<LibraryScreen> {
     super.dispose();
   }
 
-  bool _match(String s) => s.toLowerCase().contains(_query.trim().toLowerCase());
+  // The filtered and sorted list, kept until the search, the sort or the library changes.
+  Object? _shownFor;
+  List<Object> _shown = const [];
 
-  List<Song> _songs(Library lib) {
-    final list = lib.songs.where((s) => _query.isEmpty || _match(s.title) || _match(s.artist) || _match(s.album)).toList();
-    int byText(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
+  List<T> _list<T extends Object>(Library lib, List<T> Function(Library lib, String q) make) {
+    final q = _query.trim().toLowerCase();
+    final now = (_tab, _sort[_tab], q, lib.version);
+    if (now != _shownFor) {
+      _shown = make(lib, q);
+      _shownFor = now;
+    }
+    return _shown as List<T>;
+  }
+
+  static int _two(int first, int second) => first != 0 ? first : second;
+
+  List<Song> _songs(Library lib, String q) {
+    final list = q.isEmpty
+        ? List.of(lib.songs)
+        : lib.songs.where((s) => s.titleKey.contains(q) || s.artistKey.contains(q) || s.albumKey.contains(q)).toList();
     switch (_sort[_Tab.songs]) {
       case 1:
-        list.sort((a, b) => byText(a.artist, b.artist) != 0 ? byText(a.artist, b.artist) : byText(a.title, b.title));
+        list.sort((a, b) => _two(a.artistKey.compareTo(b.artistKey), a.titleKey.compareTo(b.titleKey)));
       case 2:
-        list.sort((a, b) => byText(a.album, b.album) != 0 ? byText(a.album, b.album) : a.track.compareTo(b.track));
+        list.sort((a, b) => _two(a.albumKey.compareTo(b.albumKey), a.track.compareTo(b.track)));
       case 3:
         list.sort((a, b) => b.dateAdded.compareTo(a.dateAdded));
       default:
-        list.sort((a, b) => byText(a.title, b.title));
+        list.sort((a, b) => a.titleKey.compareTo(b.titleKey));
     }
     return list;
   }
 
-  List<Album> _albums(Library lib) {
-    final list = lib.albums.where((a) => _query.isEmpty || _match(a.name) || _match(a.artist)).toList();
+  List<Album> _albums(Library lib, String q) {
+    final list = lib.albums.where((a) => q.isEmpty || a.nameKey.contains(q) || a.artistKey.contains(q)).toList();
     switch (_sort[_Tab.albums]) {
       case 1:
-        list.sort((a, b) => a.artist.toLowerCase().compareTo(b.artist.toLowerCase()));
+        list.sort((a, b) => a.artistKey.compareTo(b.artistKey));
       case 2:
         list.sort((a, b) => b.year.compareTo(a.year));
       default:
@@ -67,8 +83,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return list;
   }
 
-  List<Artist> _artists(Library lib) {
-    final list = lib.artists.where((a) => _query.isEmpty || _match(a.name)).toList();
+  List<Artist> _artists(Library lib, String q) {
+    final list = lib.artists.where((a) => q.isEmpty || a.name.toLowerCase().contains(q)).toList();
     if (_sort[_Tab.artists] == 1) list.sort((a, b) => b.songs.length.compareTo(a.songs.length));
     return list;
   }
@@ -104,8 +120,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     final lib = Library.instance;
     final player = Player.instance;
-    return ListenableBuilder(
-      listenable: Listenable.merge([lib, player]),
+    return Select(
+      on: lib,
+      pick: () => lib.version,
       builder: (context, _) {
         final count = switch (_tab) {
           _Tab.songs => '${lib.songs.length} SONGS',
@@ -170,9 +187,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
               Expanded(
                 child: switch (_tab) {
-                  _Tab.songs => _songList(_songs(lib), player),
-                  _Tab.albums => _albumGrid(_albums(lib)),
-                  _Tab.artists => _artistList(_artists(lib)),
+                  _Tab.songs => _songList(_list(lib, _songs), player),
+                  _Tab.albums => _albumGrid(_list(lib, _albums)),
+                  _Tab.artists => _artistList(_list(lib, _artists)),
                 },
               ),
             ],
@@ -189,7 +206,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Widget _songList(List<Song> songs, Player player) {
     if (songs.isEmpty) return _empty();
-    final current = player.current?.id;
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 16),
       itemCount: songs.length,
@@ -199,7 +215,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         return SongRow(
           song: s,
           subtitle: '${s.artist} · ${s.album}',
-          highlighted: s.id == current,
+          markCurrent: true,
           trailing: Text(formatDuration(s.duration), style: V.serif(15, color: V.muted)),
           onTap: () {
             player.playList(songs, index: i);
@@ -269,7 +285,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(a.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: V.serif(19, color: V.boneBright)),
+                      Text(a.name,
+                          maxLines: 1, overflow: TextOverflow.ellipsis, style: V.serif(19, color: V.boneBright)),
                       Text('$albums album${albums == 1 ? '' : 's'} · ${a.songs.length} songs',
                           style: V.serif(15, color: V.muted, italic: true)),
                     ],
@@ -301,7 +318,8 @@ class ArchPortrait extends StatelessWidget {
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
         border: Border.all(color: const Color(0x8C8F8A92)),
-        borderRadius: BorderRadius.only(topLeft: r, topRight: r, bottomLeft: const Radius.circular(2), bottomRight: const Radius.circular(2)),
+        borderRadius: BorderRadius.only(
+            topLeft: r, topRight: r, bottomLeft: const Radius.circular(2), bottomRight: const Radius.circular(2)),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.only(

@@ -9,9 +9,8 @@ class Song {
   final int dateAdded;
   final int track;
   final int year;
-  final String uri;
 
-  const Song({
+  Song({
     required this.id,
     required this.title,
     required this.artist,
@@ -21,8 +20,28 @@ class Song {
     required this.dateAdded,
     required this.track,
     required this.year,
-    required this.uri,
   });
+
+  // Worked out once, the first time they're needed, instead of on every search or sort.
+  late final String titleKey = title.toLowerCase();
+  late final String artistKey = artist.toLowerCase();
+  late final String albumKey = album.toLowerCase();
+
+  /// The song as a short list, for the saved copy of the library.
+  List<Object> toRow() =>
+      [id, title, artist, album, albumId, duration.inMilliseconds, dateAdded, track, year];
+
+  factory Song.fromRow(List<dynamic> r) => Song(
+        id: r[0] as int,
+        title: r[1] as String,
+        artist: r[2] as String,
+        album: r[3] as String,
+        albumId: r[4] as int,
+        duration: Duration(milliseconds: r[5] as int),
+        dateAdded: r[6] as int,
+        track: r[7] as int,
+        year: r[8] as int,
+      );
 
   factory Song.fromMap(Map<String, dynamic> m) {
     String clean(Object? v, String fallback) {
@@ -41,7 +60,6 @@ class Song {
       dateAdded: (m['dateAdded'] as num? ?? 0).toInt(),
       track: (m['track'] as num? ?? 0).toInt(),
       year: (m['year'] as num? ?? 0).toInt(),
-      uri: m['uri'] as String,
     );
   }
 }
@@ -53,7 +71,10 @@ class Album {
   final String artist;
   final int year;
   final List<Song> songs;
-  const Album({required this.id, required this.name, required this.artist, required this.year, required this.songs});
+  Album({required this.id, required this.name, required this.artist, required this.year, required this.songs});
+
+  late final String nameKey = name.toLowerCase();
+  late final String artistKey = artist.toLowerCase();
 
   Duration get length => songs.fold(Duration.zero, (a, s) => a + s.duration);
 }

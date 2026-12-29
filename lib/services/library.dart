@@ -1,7 +1,14 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../models/album_groups.dart';
 import '../models/song.dart';
 
 /// Reads the songs on the phone (through MainActivity.kt) and caches album art.
@@ -20,35 +27,118 @@ class Library extends ChangeNotifier {
   final Map<int, Uint8List?> _art = {};
   final Map<int, Future<Uint8List?>> _pendingArt = {};
 
-  Future<void> load() async {
+  /// Goes up each time the songs (or the loading state) change.
+  int version = 0;
+
+  void _changed() {
+    version++;
+    notifyListeners();
+  }
+
+  // The list from last time, saved so the app can show your music at once and check for
+  // new songs afterwards. [_signature] is Android's fingerprint of that list.
+  String? _signature;
+  File? _cacheFile;
+  Future<void>? _warm;
+
+  /// Shows last time's songs. Called as the app starts, while the welcome screen plays.
+  Future<void> warmUp() => _warm ??= _readCache();
+
+  Future<void> _readCache() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final path = '${dir.path}/library.json';
+      _cacheFile = File(path);
+      final saved = await _parseCache(path);
+      if (saved == null || loaded) return;
+      _signature = saved.$1;
+      _setSongs(saved.$2);
+      loaded = true;
+      _changed();
+    } catch (e) {
+      debugPrint('No saved library: $e');
+    }
+  }
+
+  /// Reads the saved list away from the screen's thread, so the opening animation stays smooth.
+  static Future<(String, List<Song>)?> _parseCache(String path) => Isolate.run(() {
+        final f = File(path);
+        if (!f.existsSync()) return null;
+        final m = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+        final songs = [for (final r in m['songs'] as List) Song.fromRow(r as List)];
+        return songs.isEmpty ? null : (m['signature'] as String, songs);
+      });
+
+  Future<void> _writeCache() async {
+    final f = _cacheFile;
+    if (f == null) return;
+    try {
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(jsonEncode({
+        'signature': _signature,
+        'songs': [for (final s in songs) s.toRow()],
+      }));
+      await tmp.rename(f.path);
+    } catch (e) {
+      debugPrint('Could not save the library: $e');
+    }
+  }
+
+  void _setSongs(List<Song> list) {
+    songs = list;
+    _groups = null;
+    _artists = null;
+    _byName = null;
+    _byId = {for (final s in list) s.id: s};
+  }
+
+  /// Reads the songs from the phone. With [ask] false it never shows a permission question.
+  Future<void> load({bool ask = true}) async {
     if (loading) return;
     loading = true;
-    notifyListeners();
+    if (!loaded) _changed();
+    await warmUp();
 
-    final granted = await _askPermission();
+    final granted = ask ? await _askPermission() : await _hasPermission();
     if (!granted) {
       permissionDenied = true;
+      _signature = null;
+      _setSongs([]);
       loading = false;
       loaded = true;
-      notifyListeners();
+      _changed();
       return;
     }
-    permissionDenied = false;
 
+    var changed = permissionDenied || error != null || !loaded;
+    permissionDenied = false;
     try {
-      final raw = await _channel.invokeMethod<List<dynamic>>('songs') ?? const [];
-      songs = raw.map((e) => Song.fromMap(Map<String, dynamic>.from(e as Map))).toList();
-      _albums = null;
-      _artists = null;
-      _byId = {for (final s in songs) s.id: s};
+      // Android answers with no list when nothing has changed since last time.
+      final raw = await _channel.invokeMapMethod<String, dynamic>('songs', {'signature': _signature});
+      final list = raw?['songs'] as List?;
+      if (list != null) {
+        _setSongs([for (final e in list) Song.fromMap(Map<String, dynamic>.from(e as Map))]);
+        _signature = raw!['signature'] as String?;
+        unawaited(_writeCache());
+        changed = true;
+      }
       error = null;
     } catch (e) {
       error = e.toString();
+      changed = true;
     }
     loading = false;
     loaded = true;
-    notifyListeners();
+    if (changed) _changed();
   }
+
+  /// Checks for new or deleted songs when you come back to the app.
+  Future<void> refresh() async {
+    if (loaded && !permissionDenied) await load(ask: false);
+  }
+
+  Future<bool> _hasPermission() async =>
+      await Permission.audio.isGranted || await Permission.storage.isGranted;
 
   Future<bool> _askPermission() async {
     // Android 13+ uses READ_MEDIA_AUDIO ("audio"), older phones use storage.
@@ -59,60 +149,40 @@ class Library extends ChangeNotifier {
   Future<bool> get isPermanentlyDenied async =>
       await Permission.audio.isPermanentlyDenied && await Permission.storage.isPermanentlyDenied;
 
-  List<Album>? _albums;
+  AlbumGroups? _groups;
   List<Artist>? _artists;
+  Map<String, Artist>? _byName;
 
-  /// Albums, A–Z. Tracks inside each album follow the track number.
-  List<Album> get albums {
-    if (_albums != null) return _albums!;
-    final byId = <int, List<Song>>{};
-    for (final s in songs) {
-      byId.putIfAbsent(s.albumId, () => []).add(s);
-    }
-    final list = byId.entries.map((e) {
-      final tracks = List.of(e.value)
-        ..sort((a, b) => a.track != b.track ? a.track.compareTo(b.track) : a.title.compareTo(b.title));
-      final artists = tracks.map((t) => t.artist).toSet();
-      return Album(
-        id: e.key,
-        name: tracks.first.album,
-        artist: artists.length == 1 ? artists.first : 'Various artists',
-        year: tracks.map((t) => t.year).fold(0, (a, b) => a > b ? a : b),
-        songs: tracks,
-      );
-    }).toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    return _albums = list;
-  }
+  AlbumGroups get _albumGroups => _groups ??= AlbumGroups(songs);
+
+  /// Albums, A–Z.
+  List<Album> get albums => _albumGroups.albums;
 
   /// Artists, A–Z.
   List<Artist> get artists {
     if (_artists != null) return _artists!;
     final byName = <String, List<Song>>{};
     for (final s in songs) {
-      byName.putIfAbsent(s.artist, () => []).add(s);
+      (byName[s.artist] ??= []).add(s);
     }
-    final albumList = albums;
-    final list = byName.entries.map((e) {
-      final ids = e.value.map((s) => s.albumId).toSet();
-      return Artist(name: e.key, songs: e.value, albums: albumList.where((a) => ids.contains(a.id)).toList());
-    }).toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final list = [
+      for (final e in byName.entries)
+        Artist(
+          name: e.key,
+          songs: e.value,
+          albums: {for (final s in e.value) _albumGroups.byId(s.albumId)!}.toList()
+            ..sort((a, b) => a.nameKey.compareTo(b.nameKey)),
+        ),
+    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    _byName = {for (final a in list) a.name: a};
     return _artists = list;
   }
 
-  Album? albumById(int id) {
-    for (final a in albums) {
-      if (a.id == id) return a;
-    }
-    return null;
-  }
+  Album? albumById(int id) => _albumGroups.byId(id);
 
   Artist? artistByName(String name) {
-    for (final a in artists) {
-      if (a.name == name) return a;
-    }
-    return null;
+    artists;
+    return _byName![name];
   }
 
   /// Newest songs first (sorted once, then reused until the library reloads).
@@ -137,15 +207,23 @@ class Library extends ChangeNotifier {
   Future<Uint8List?> art(int albumId) {
     if (_art.containsKey(albumId)) return Future.value(_art[albumId]);
     return _pendingArt.putIfAbsent(albumId, () async {
-      Uint8List? bytes;
-      try {
-        bytes = await _channel.invokeMethod<Uint8List>('art', {'albumId': albumId, 'size': 512});
-      } catch (_) {
-        bytes = null;
+      var bytes = await _readArt(albumId);
+      // No cover here: another part of the same album may have it.
+      for (final other in _albumGroups.siblings(albumId)) {
+        if (bytes != null) break;
+        bytes = await _readArt(other);
       }
       _art[albumId] = bytes;
       _pendingArt.remove(albumId);
       return bytes;
     });
+  }
+
+  Future<Uint8List?> _readArt(int albumId) async {
+    try {
+      return await _channel.invokeMethod<Uint8List>('art', {'albumId': albumId, 'size': 512});
+    } catch (_) {
+      return null;
+    }
   }
 }

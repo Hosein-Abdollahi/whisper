@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -36,8 +37,26 @@ class NativePlayer {
   bool _shuffle = false;
   LoopMode _loop = LoopMode.off;
   bool _ended = false;
-  int _count = 0;
   List<int>? _order;
+
+  // A new queue goes to Android in two steps: the tapped song first, so it starts at once,
+  // then all the others. Until they arrive, Android counts from the tapped song, so its
+  // positions are moved by [_start].
+  int _generation = 0; // which queue this is; reports about an older one are ignored
+  int _full = 0;
+  int _start = 0;
+  Timer? _fillTimer;
+  Future<void> Function()? _fill;
+  Future<void> _filling = Future.value();
+
+  bool _uiVisible = true;
+
+  /// False while the app is in the background: the progress bars don't need updates then.
+  set uiVisible(bool v) {
+    _uiVisible = v;
+    _syncTicker();
+    if (v && _positionCtl.hasListener) _positionCtl.add(position);
+  }
 
   // After a seek, Android can briefly report the old position before it has jumped.
   // Until it reports the new one (or ~1.5 s pass), the seek target wins.
@@ -47,18 +66,19 @@ class NativePlayer {
 
   final _indexCtl = StreamController<int?>.broadcast();
   final _stateCtl = StreamController<PlayerState>.broadcast();
-  final _playingCtl = StreamController<bool>.broadcast();
   final _shuffleCtl = StreamController<bool>.broadcast();
   final _loopCtl = StreamController<LoopMode>.broadcast();
+  final _nextCtl = StreamController<int?>.broadcast();
 
   bool get playing => _playing;
   int? get currentIndex => _index;
   int? get nextIndex => _next;
-  bool get hasNext => _next != null;
   bool get hasPrevious => _hasPrevious;
   Duration? get duration => _duration;
   bool get shuffleModeEnabled => _shuffle;
   LoopMode get loopMode => _loop;
+
+  /// The order songs play in while shuffled; null when it is simply the queue's order.
   List<int>? get effectiveIndices => _order;
 
   /// Current position, moved forward smoothly between updates from Android.
@@ -71,9 +91,10 @@ class NativePlayer {
 
   Stream<int?> get currentIndexStream => _indexCtl.stream;
   Stream<PlayerState> get playerStateStream => _stateCtl.stream;
-  Stream<bool> get playingStream => _playingCtl.stream;
   Stream<bool> get shuffleModeEnabledStream => _shuffleCtl.stream;
   Stream<LoopMode> get loopModeStream => _loopCtl.stream;
+  Stream<int?> get nextIndexStream => _nextCtl.stream;
+
   /// One shared ticker for every listener, running only while music plays and someone listens.
   late final StreamController<Duration> _positionCtl = StreamController<Duration>.broadcast(
     onListen: _syncTicker,
@@ -82,7 +103,7 @@ class NativePlayer {
   Timer? _ticker;
 
   void _syncTicker() {
-    final want = _playing && !_ended && _positionCtl.hasListener;
+    final want = _playing && !_ended && _uiVisible && _positionCtl.hasListener;
     if (want && _ticker == null) {
       _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) => _positionCtl.add(position));
     } else if (!want && _ticker != null) {
@@ -108,7 +129,12 @@ class NativePlayer {
   }
 
   void _apply(Map<String, dynamic> m) {
-    final index = (m['index'] as num?)?.toInt();
+    if (((m['generation'] as num?)?.toInt() ?? 0) != _generation) return;
+    final count = (m['count'] as num?)?.toInt() ?? 0;
+    final partial = count > 0 && count < _full;
+    int? place(Object? i) => i == null ? null : (i as num).toInt() + (partial ? _start : 0);
+
+    final index = place(m['index']);
     final playing = m['playing'] == true;
     final shuffle = m['shuffle'] == true;
     final loop = switch ((m['repeat'] as num?)?.toInt()) {
@@ -116,7 +142,14 @@ class NativePlayer {
       2 => LoopMode.all,
       _ => LoopMode.off,
     };
+    var next = place(m['next']);
+    var hasPrevious = m['hasPrevious'] == true;
+    if (partial && index == _start) {
+      if (!shuffle) next ??= _start + 1 < _full ? _start + 1 : null;
+      hasPrevious = _start > 0;
+    }
     final indexChanged = index != _index;
+    final nextChanged = next != _next;
     final playingChanged = playing != _playing;
     final shuffleChanged = shuffle != _shuffle;
     final loopChanged = loop != _loop;
@@ -125,8 +158,8 @@ class NativePlayer {
     _playing = playing;
     _shuffle = shuffle;
     _loop = loop;
-    _next = (m['next'] as num?)?.toInt();
-    _hasPrevious = m['hasPrevious'] == true;
+    _next = next;
+    _hasPrevious = hasPrevious;
     final d = (m['durationMs'] as num?)?.toInt();
     _duration = d == null ? null : Duration(milliseconds: d);
     final reported = Duration(milliseconds: (m['positionMs'] as num?)?.toInt() ?? 0);
@@ -143,16 +176,15 @@ class NativePlayer {
     }
     _speed = (m['speed'] as num?)?.toDouble() ?? 1;
     _ended = m['ended'] == true;
-    _count = (m['count'] as num?)?.toInt() ?? 0;
     if (m.containsKey('order')) {
-      _order = [for (final i in (m['order'] as List? ?? const [])) (i as num).toInt()];
+      final order = m['order'] as List?;
+      _order = order == null || partial ? null : [for (final i in order) (i as num).toInt()];
     }
-    if (_count == 0) _order = const [];
 
     if (indexChanged) _indexCtl.add(_index);
-    if (playingChanged) _playingCtl.add(_playing);
     if (shuffleChanged) _shuffleCtl.add(_shuffle);
     if (loopChanged) _loopCtl.add(_loop);
+    if (nextChanged) _nextCtl.add(_next);
     // Only real changes: every listener (and every screen behind it) rebuilds on these.
     if (playingChanged) _stateCtl.add(PlayerState(_playing));
     _syncTicker();
@@ -166,25 +198,59 @@ class NativePlayer {
   }
 
   /// Replaces the queue and gets ready to play at [start].
-  Future<void> setSongs(List<Song> songs, int start) => _call('setQueue', {
-        'start': start,
-        'items': [
-          for (final s in songs)
-            {
-              'id': s.id,
-              'uri': s.uri,
-              'title': s.title,
-              'artist': s.artist,
-              'album': s.album,
-              'albumId': s.albumId,
-            }
-        ],
-      });
+  Future<void> setSongs(List<Song> songs, int start) async {
+    _fillTimer?.cancel();
+    _fill = null;
+    final generation = ++_generation;
+    _full = songs.length;
+    _start = start;
+    // Show the new song right away instead of waiting for Android.
+    _index = start;
+    _next = !_shuffle && start + 1 < songs.length ? start + 1 : null;
+    _hasPrevious = start > 0;
+    _order = null;
+    _duration = songs[start].duration;
+    _position = Duration.zero;
+    _positionAt = DateTime.now();
+    _ended = false;
+    _seekTarget = null;
+    if (_positionCtl.hasListener) _positionCtl.add(Duration.zero);
+
+    if (songs.length > 1) {
+      _fill = () => _call('fillQueue', {
+            'generation': generation,
+            'before': start,
+            ..._columns([...songs.take(start), ...songs.skip(start + 1)]),
+          });
+      // Late enough not to disturb the Now Playing screen sliding up.
+      _fillTimer = Timer(const Duration(milliseconds: 450), _sendRest);
+    }
+    await _call('setQueue', {'generation': generation, ..._columns([songs[start]])});
+  }
+
+  /// Sends the rest of the queue now, if it hasn't gone yet.
+  Future<void> _sendRest() {
+    _fillTimer?.cancel();
+    final fill = _fill;
+    _fill = null;
+    if (fill != null) _filling = fill();
+    return _filling;
+  }
+
+  /// Songs as one list per field, which is much quicker to hand over than one map per song.
+  static Map<String, Object> _columns(List<Song> songs) => {
+        'ids': Int64List.fromList([for (final s in songs) s.id]),
+        'albumIds': Int64List.fromList([for (final s in songs) s.albumId]),
+        'titles': [for (final s in songs) s.title],
+        'artists': [for (final s in songs) s.artist],
+        'albums': [for (final s in songs) s.album],
+      };
 
   Future<void> play() => _call('play');
   Future<void> pause() => _call('pause');
 
-  Future<void> seek(Duration position, {int? index}) {
+  Future<void> seek(Duration position, {int? index}) async {
+    if (index != null) await _sendRest();
     // Show the new position right away and hold it until Android has caught up.
     _position = position;
     _positionAt = DateTime.now();
@@ -192,11 +258,19 @@ class NativePlayer {
     _seekAt = _positionAt;
     _seekIndex = index;
     if (_positionCtl.hasListener) _positionCtl.add(position);
-    return _call('seek', {'positionMs': position.inMilliseconds, 'index': index});
+    await _call('seek', {'positionMs': position.inMilliseconds, 'index': index});
   }
 
-  Future<void> seekToNext() => _call('next');
-  Future<void> seekToPrevious() => _call('previousItem');
+  Future<void> seekToNext() async {
+    await _sendRest();
+    await _call('next');
+  }
+
+  Future<void> seekToPrevious() async {
+    await _sendRest();
+    await _call('previousItem');
+  }
+
   Future<void> setShuffleModeEnabled(bool on) => _call('setShuffle', {'on': on});
   Future<void> setLoopMode(LoopMode mode) =>
       _call('setRepeat', {'mode': mode == LoopMode.one ? 1 : (mode == LoopMode.all ? 2 : 0)});

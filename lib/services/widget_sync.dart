@@ -73,19 +73,22 @@ class WidgetSync {
       state = {'title': '', 'artist': '', 'queue': const []};
     } else {
       // Songs in the order they will play (this follows shuffle).
-      List<int> order = audio.effectiveIndices ?? const <int>[];
-      if (order.length != p.queue.length) order = List.generate(p.queue.length, (i) => i);
-      final at = order.indexOf(audio.currentIndex ?? 0).clamp(0, order.length - 1);
-      final from = (at - _before).clamp(0, order.length);
-      final to = (at + _after + 1).clamp(0, order.length);
+      final total = p.queue.length;
+      final shuffled = audio.effectiveIndices;
+      final order = shuffled != null && shuffled.length == total ? shuffled : null;
+      final index = audio.currentIndex ?? 0;
+      final at = (order?.indexOf(index) ?? index).clamp(0, total - 1);
+      final from = (at - _before).clamp(0, total);
+      final to = (at + _after + 1).clamp(0, total);
       final rows = <Map<String, Object>>[];
       for (var k = from; k < to; k++) {
-        final song = p.queue[order[k]];
+        final i = order == null ? k : order[k];
+        final song = p.queue[i];
         rows.add({
           't': song.title,
           'a': song.artist,
           'd': song.duration.inMilliseconds,
-          'i': order[k],
+          'i': i,
           'n': k + 1,
         });
       }
@@ -96,7 +99,7 @@ class WidgetSync {
         'liked': Store.instance.isLiked(s.id),
         'playing': audio.playing,
         'number': at + 1,
-        'total': order.length,
+        'total': total,
         'current': at - from,
         'queue': rows,
       };

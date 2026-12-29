@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../models/song.dart';
 import '../services/library.dart';
 import '../services/player.dart';
 import '../services/store.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/select.dart';
 import 'history.dart';
 import 'home.dart';
 import 'library.dart';
@@ -20,16 +22,42 @@ class Shell extends StatefulWidget {
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> {
+class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int _tab = 0;
+
+  // A tab is built the first time you open it, then kept.
+  final Set<int> _opened = {0};
+  late final List<Widget> _tabs = [
+    HomeScreen(onOpenLibrary: () => _open(1)),
+    const Wallpaper(child: LibraryScreen()),
+    const Wallpaper(child: PlaylistsScreen()),
+    const Wallpaper(child: HistoryScreen()),
+  ];
+
+  void _open(int i) => setState(() {
+        _tab = i;
+        _opened.add(i);
+      });
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await Library.instance.load();
       await Permission.notification.request();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) Library.instance.refresh();
   }
 
   @override
@@ -40,22 +68,19 @@ class _ShellState extends State<Shell> {
       body: IndexedStack(
         index: _tab,
         children: [
-          // Hidden tabs (and everything under Now Playing) stop animating, so the home
-          // screen's light and dust only run while you can see them.
-          for (final (i, tab) in [
-            HomeScreen(onOpenLibrary: () => setState(() => _tab = 1)),
-            const Wallpaper(child: LibraryScreen()),
-            const Wallpaper(child: PlaylistsScreen()),
-            const Wallpaper(child: HistoryScreen()),
-          ].indexed)
-            TickerMode(enabled: i == _tab && visible, child: tab),
+          // Hidden tabs (and everything under Now Playing) stand still: no motion, no redrawing.
+          for (var i = 0; i < _tabs.length; i++)
+            TickerMode(
+              enabled: i == _tab && visible,
+              child: _opened.contains(i) ? _tabs[i] : const SizedBox.shrink(),
+            ),
         ],
       ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           const MiniPlayer(),
-          _NavBar(index: _tab, onTap: (i) => setState(() => _tab = i)),
+          _NavBar(index: _tab, onTap: _open),
         ],
       ),
     );
@@ -137,10 +162,10 @@ class MiniPlayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Player.instance;
-    return ListenableBuilder(
-      listenable: p,
-      builder: (context, _) {
-        final s = p.current;
+    return Select(
+      on: p,
+      pick: () => p.current,
+      builder: (context, s) {
         if (s == null) return const SizedBox.shrink();
         return GestureDetector(
           onTap: () => openNowPlaying(context),
@@ -155,21 +180,7 @@ class MiniPlayer extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  StreamBuilder<Duration>(
-                    stream: p.audio.positionStream,
-                    builder: (context, snap) {
-                      final dur = p.audio.duration ?? s.duration;
-                      final pos = snap.data ?? Duration.zero;
-                      final f = dur.inMilliseconds == 0 ? 0.0 : pos.inMilliseconds / dur.inMilliseconds;
-                      return Align(
-                        alignment: Alignment.centerLeft,
-                        child: FractionallySizedBox(
-                          widthFactor: f.clamp(0.0, 1.0),
-                          child: Container(height: 2, color: V.crimson),
-                        ),
-                      );
-                    },
-                  ),
+                  RepaintBoundary(child: _MiniProgress(song: s)),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 6, 8),
                     child: Row(
@@ -189,11 +200,15 @@ class MiniPlayer extends StatelessWidget {
                             ],
                           ),
                         ),
-                        IconButton(
-                          tooltip: p.playing ? 'Pause' : 'Play',
-                          onPressed: p.togglePlay,
-                          icon: Icon(p.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                              color: V.bone, size: 28),
+                        Select(
+                          on: p,
+                          pick: () => p.playing,
+                          builder: (context, playing) => IconButton(
+                            tooltip: playing ? 'Pause' : 'Play',
+                            onPressed: p.togglePlay,
+                            icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                color: V.bone, size: 28),
+                          ),
                         ),
                         IconButton(
                           tooltip: 'Next',
@@ -206,6 +221,40 @@ class MiniPlayer extends StatelessWidget {
                 ],
               ),
             ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The thin red line along the top of the mini player.
+class _MiniProgress extends StatefulWidget {
+  final Song song;
+  const _MiniProgress({required this.song});
+
+  @override
+  State<_MiniProgress> createState() => _MiniProgressState();
+}
+
+class _MiniProgressState extends State<_MiniProgress> {
+  final _audio = Player.instance.audio;
+  late final Stream<Duration> _positions = _audio.positionStream;
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Duration>(
+      stream: _positions,
+      initialData: _audio.position,
+      builder: (context, snap) {
+        final dur = _audio.duration ?? widget.song.duration;
+        final pos = snap.data ?? Duration.zero;
+        final f = dur.inMilliseconds == 0 ? 0.0 : pos.inMilliseconds / dur.inMilliseconds;
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: FractionallySizedBox(
+            widthFactor: f.clamp(0.0, 1.0),
+            child: Container(height: 2, color: V.crimson),
           ),
         );
       },

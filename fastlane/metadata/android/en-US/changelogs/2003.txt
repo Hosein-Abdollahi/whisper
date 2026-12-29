@@ -1,0 +1,3 @@
+Much smaller download.
+Opens faster, plays faster, scrolls smoother and uses less battery.
+Songs of one album are no longer split into several albums.

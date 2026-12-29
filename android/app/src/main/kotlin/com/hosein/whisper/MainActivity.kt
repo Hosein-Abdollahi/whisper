@@ -52,12 +52,22 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vespers/media")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "songs" -> io.execute {
-                        try {
-                            val list = querySongs()
-                            main.post { result.success(list) }
-                        } catch (e: Exception) {
-                            main.post { result.error("query_failed", e.message, null) }
+                    // The app sends the signature of the list it already has; when nothing on
+                    // the phone changed, the (large) list is not sent again.
+                    "songs" -> {
+                        val known = call.argument<String>("signature")
+                        io.execute {
+                            try {
+                                val list = querySongs()
+                                val signature = "1/${list.size}/${list.hashCode()}"
+                                val reply = hashMapOf<String, Any?>(
+                                    "signature" to signature,
+                                    "songs" to if (signature == known) null else list
+                                )
+                                main.post { result.success(reply) }
+                            } catch (e: Exception) {
+                                main.post { result.error("query_failed", e.message, null) }
+                            }
                         }
                     }
                     "art" -> {
@@ -153,8 +163,7 @@ class MainActivity : FlutterActivity() {
                         "duration" to duration,
                         "dateAdded" to c.getLong(addedCol),
                         "track" to c.getInt(trackCol) % 1000,
-                        "year" to c.getInt(yearCol),
-                        "uri" to ContentUris.withAppendedId(collection, id).toString()
+                        "year" to c.getInt(yearCol)
                     )
                 )
             }

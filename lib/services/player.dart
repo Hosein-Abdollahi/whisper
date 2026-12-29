@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+
 import '../models/song.dart';
 import 'native_player.dart';
 import 'store.dart';
@@ -20,10 +21,11 @@ class Player extends ChangeNotifier {
 
   List<Song> queue = [];
 
-  int? _countedIndexKey;
+  bool _counted = false;
   int _listenedMs = 0;
   Duration _lastPos = Duration.zero;
-  int? _trackKey;
+  DateTime _lastAt = DateTime.now();
+  Timer? _countTimer;
 
   Song? get current {
     final i = audio.currentIndex;
@@ -46,10 +48,20 @@ class Player extends ChangeNotifier {
       _resetListening();
       notifyListeners();
     });
-    audio.playerStateStream.listen((_) => notifyListeners());
+    audio.playerStateStream.listen((state) {
+      _count();
+      _countTimer?.cancel();
+      // Every 2 seconds is plenty for "30 seconds of listening", also with the screen off.
+      _countTimer = state.playing ? Timer.periodic(const Duration(seconds: 2), (_) => _count()) : null;
+      notifyListeners();
+    });
     audio.shuffleModeEnabledStream.listen((_) => notifyListeners());
     audio.loopModeStream.listen((_) => notifyListeners());
-    audio.positionStream.listen(_onPosition);
+    audio.nextIndexStream.listen((_) => notifyListeners());
+    AppLifecycleListener(
+      onHide: () => audio.uiVisible = false,
+      onShow: () => audio.uiVisible = true,
+    );
     // Keep the heart in the notification in step with the song and the like list.
     audio.onLikeTapped = () {
       final s = current;
@@ -70,26 +82,30 @@ class Player extends ChangeNotifier {
 
   void _resetListening() {
     _listenedMs = 0;
+    _counted = false;
     _lastPos = audio.position;
-    _trackKey = DateTime.now().microsecondsSinceEpoch;
+    _lastAt = DateTime.now();
   }
 
-  void _onPosition(Duration pos) {
+  /// Adds the time since the last look, if the song simply played on (a seek doesn't count).
+  void _count() {
     final s = current;
     if (s == null) return;
-    final delta = pos - _lastPos;
+    final now = DateTime.now(), pos = audio.position;
+    final moved = pos - _lastPos, passed = now.difference(_lastAt);
     _lastPos = pos;
-    // Only count normal forward playback, not seeks.
-    if (audio.playing && delta > Duration.zero && delta < const Duration(milliseconds: 1500)) {
-      _listenedMs += delta.inMilliseconds;
-    }
-    // A repeat of the same song (loop one) starts a new listen.
-    if (pos < const Duration(seconds: 1) && _listenedMs > 5000 && _countedIndexKey == _trackKey) {
+    _lastAt = now;
+    // Back at the start after a counted play (repeat one) begins a new listen.
+    if (_counted && moved < const Duration(seconds: -5) && pos < const Duration(seconds: 5)) {
       _resetListening();
+      return;
+    }
+    if (moved > Duration.zero && (moved - passed).abs() < const Duration(milliseconds: 800)) {
+      _listenedMs += moved.inMilliseconds;
     }
     final need = s.duration.inMilliseconds > 60000 ? 30000 : (s.duration.inMilliseconds / 2).round();
-    if (_listenedMs >= need && _countedIndexKey != _trackKey) {
-      _countedIndexKey = _trackKey;
+    if (!_counted && _listenedMs >= need) {
+      _counted = true;
       Store.instance.logPlay(s.id);
     }
   }
@@ -104,11 +120,12 @@ class Player extends ChangeNotifier {
       start = 0;
     }
     queue = list;
-    await audio.setSongs(list, start);
+    final sent = audio.setSongs(list, start);
     _resetListening();
     _heart = null;
     _syncHeart();
     notifyListeners();
+    await sent;
     unawaited(audio.play());
   }
 
@@ -121,7 +138,7 @@ class Player extends ChangeNotifier {
   }
 
   Future<void> next() async {
-    if (audio.hasNext) await audio.seekToNext();
+    await audio.seekToNext();
   }
 
   Future<void> previous() async {
